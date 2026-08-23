@@ -2,9 +2,21 @@ const mongoose = require("mongoose");
 
 const orderItemSchema = new mongoose.Schema(
   {
-    base: { type: mongoose.Schema.Types.ObjectId, ref: "Inventory", required: true },
-    sauce: { type: mongoose.Schema.Types.ObjectId, ref: "Inventory", required: true },
-    cheese: { type: mongoose.Schema.Types.ObjectId, ref: "Inventory", required: true },
+    base: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Inventory",
+      required: true,
+    },
+    sauce: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Inventory",
+      required: true,
+    },
+    cheese: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Inventory",
+      required: true,
+    },
     vegetables: [{ type: mongoose.Schema.Types.ObjectId, ref: "Inventory" }],
     quantity: { type: Number, default: 1, min: 1 },
     lineTotal: { type: Number, required: true },
@@ -16,10 +28,16 @@ const orderItemSchema = new mongoose.Schema(
       vegetables: [String],
     },
   },
-  { _id: false }
+  { _id: false },
 );
 
-const ORDER_STATUSES = ["Order Received", "In Kitchen", "Sent to Delivery", "Delivered", "Cancelled"];
+const ORDER_STATUSES = [
+  "Order Received",
+  "In Kitchen",
+  "Sent to Delivery",
+  "Delivered",
+  "Cancelled",
+];
 
 const orderSchema = new mongoose.Schema(
   {
@@ -36,16 +54,19 @@ const orderSchema = new mongoose.Schema(
       },
     ],
     payment: {
-      provider: { type: String, default: "razorpay" },
-      razorpayOrderId: { type: String },
-      razorpayPaymentId: { type: String },
-      razorpaySignature: { type: String },
-      status: { type: String, enum: ["pending", "paid", "failed"], default: "pending" },
+      provider: { type: String, default: "sslcommerz" },
+      tranId: { type: String },
+      valId: { type: String },
+      status: {
+        type: String,
+        enum: ["pending", "paid", "failed"],
+        default: "pending",
+      },
     },
     deliveryAddress: { type: String, required: true },
     contactPhone: { type: String, required: true },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 orderSchema.pre("save", function (next) {
@@ -57,5 +78,3 @@ orderSchema.pre("save", function (next) {
 
 module.exports = mongoose.model("Order", orderSchema);
 module.exports.ORDER_STATUSES = ORDER_STATUSES;
-
-

@@ -1,70 +1,125 @@
 const express = require("express");
-const crypto = require("crypto");
-const Razorpay = require("razorpay");
+const SSLCommerzPayment = require("sslcommerz-lts");
 const { protectUser } = require("../middleware/auth");
+const PendingOrder = require("../models/PendingOrder");
+const { createOrderFromCart } = require("../services/orderService");
 
 const router = express.Router();
 
-// Razorpay client - uses TEST MODE keys from .env. In test mode, the
-// checkout widget shows a "Success" / "Failure" simulation button instead of
-// real card entry, per Razorpay's documented test flow.
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID,
-  key_secret: process.env.RAZORPAY_KEY_SECRET,
-});
+const store_id = process.env.SSLCOMMERZ_STORE_ID;
+const store_passwd = process.env.SSLCOMMERZ_STORE_PASSWORD;
+const is_live = process.env.SSLCOMMERZ_IS_LIVE === "true";
+const SERVER_URL = process.env.SERVER_URL || "http://localhost:5000";
+const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:5173";
 
 // @route   POST /api/payment/create-order
-// @desc    Creates a Razorpay order for the given amount (in BDT, converted to paise-equivalent smallest unit)
+// @desc    Stores the pending order and starts an SSLCommerz sandbox session.
+//          Returns a GatewayPageURL the frontend redirects the browser to.
 router.post("/create-order", protectUser, async (req, res) => {
   try {
-    const { amount } = req.body; // amount in the display currency (e.g. BDT), not smallest unit
-    if (!amount || amount <= 0) {
-      return res.status(400).json({ message: "A valid amount is required" });
+    const { items, deliveryAddress, contactPhone, amount } = req.body;
+    if (!items?.length || !deliveryAddress || !contactPhone || !amount || amount <= 0) {
+      return res.status(400).json({ message: "items, deliveryAddress, contactPhone and amount are required" });
     }
 
-    const options = {
-      amount: Math.round(amount * 100), // Razorpay expects the smallest currency unit
+    const tran_id = `pizza_${req.user._id}_${Date.now()}`;
+
+    await PendingOrder.create({
+      tranId: tran_id,
+      user: req.user._id,
+      items,
+      deliveryAddress,
+      contactPhone,
+      amount,
+    });
+
+    const data = {
+      total_amount: amount,
       currency: "BDT",
-      receipt: `receipt_${req.user._id}_${Date.now()}`,
-      notes: { userId: req.user._id.toString() },
+      tran_id,
+      success_url: `${SERVER_URL}/api/payment/success`,
+      fail_url: `${SERVER_URL}/api/payment/fail`,
+      cancel_url: `${SERVER_URL}/api/payment/cancel`,
+      ipn_url: `${SERVER_URL}/api/payment/ipn`,
+      shipping_method: "Courier",
+      product_name: "Pizza Order",
+      product_category: "Food",
+      product_profile: "general",
+      cus_name: req.user.name || "Customer",
+      cus_email: req.user.email,
+      cus_add1: deliveryAddress,
+      cus_city: "Dhaka",
+      cus_postcode: "1200",
+      cus_country: "Bangladesh",
+      cus_phone: contactPhone,
+      ship_name: req.user.name || "Customer",
+      ship_add1: deliveryAddress,
+      ship_city: "Dhaka",
+      ship_postcode: "1200",
+      ship_country: "Bangladesh",
     };
 
-    const razorpayOrder = await razorpay.orders.create(options);
-    res.json({
-      razorpayOrderId: razorpayOrder.id,
-      amount: razorpayOrder.amount,
-      currency: razorpayOrder.currency,
-      keyId: process.env.RAZORPAY_KEY_ID,
-    });
+    const sslcz = new SSLCommerzPayment(store_id, store_passwd, is_live);
+    const apiResponse = await sslcz.init(data);
+
+    if (!apiResponse?.GatewayPageURL) {
+      await PendingOrder.deleteOne({ tranId: tran_id });
+      return res.status(500).json({ message: "Failed to initiate SSLCommerz session", details: apiResponse });
+    }
+
+    res.json({ gatewayUrl: apiResponse.GatewayPageURL });
   } catch (err) {
-    res.status(500).json({ message: "Failed to create Razorpay order", error: err.message });
+    res.status(500).json({ message: "Failed to create SSLCommerz session", error: err.message });
   }
 });
 
-// @route   POST /api/payment/verify
-// @desc    Verifies the Razorpay payment signature returned by the checkout widget
-router.post("/verify", protectUser, async (req, res) => {
+// SSLCommerz redirects the user's browser here (as a POST) after payment.
+// These are NOT called by your frontend JS — SSLCommerz's servers call them.
+router.post("/success", async (req, res) => {
+  const { tran_id, val_id } = req.body;
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const sslcz = new SSLCommerzPayment(store_id, store_passwd, is_live);
+    const validation = await sslcz.validate({ val_id });
 
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return res.status(400).json({ message: "Missing payment verification fields" });
+    if (!["VALID", "VALIDATED"].includes(validation.status)) {
+      return res.redirect(`${CLIENT_URL}/checkout?payment=failed`);
     }
 
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    const isValid = expectedSignature === razorpay_signature;
-    if (!isValid) {
-      return res.status(400).json({ verified: false, message: "Payment signature verification failed" });
+    const pending = await PendingOrder.findOne({ tranId: tran_id });
+    if (!pending) {
+      return res.redirect(`${CLIENT_URL}/checkout?payment=error`);
     }
 
-    res.json({ verified: true, message: "Payment verified successfully" });
+    const order = await createOrderFromCart({
+      userId: pending.user,
+      items: pending.items,
+      deliveryAddress: pending.deliveryAddress,
+      contactPhone: pending.contactPhone,
+      payment: { provider: "sslcommerz", tranId: tran_id, valId: val_id, status: "paid" },
+    });
+
+    await PendingOrder.deleteOne({ tranId: tran_id });
+
+    return res.redirect(`${CLIENT_URL}/orders/${order._id}`);
   } catch (err) {
-    res.status(500).json({ message: "Server error verifying payment", error: err.message });
+    console.error("SSLCommerz success handler error:", err);
+    return res.redirect(`${CLIENT_URL}/checkout?payment=error`);
   }
+});
+
+router.post("/fail", async (req, res) => {
+  await PendingOrder.deleteOne({ tranId: req.body.tran_id }).catch(() => {});
+  res.redirect(`${CLIENT_URL}/checkout?payment=failed`);
+});
+
+router.post("/cancel", async (req, res) => {
+  await PendingOrder.deleteOne({ tranId: req.body.tran_id }).catch(() => {});
+  res.redirect(`${CLIENT_URL}/checkout?payment=cancelled`);
+});
+
+// Server-to-server confirmation ping from SSLCommerz — just acknowledge it
+router.post("/ipn", (req, res) => {
+  res.status(200).send("IPN received");
 });
 
 module.exports = router;

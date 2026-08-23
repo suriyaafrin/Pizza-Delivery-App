@@ -29,7 +29,7 @@ app.use("/api/admin/auth", adminAuthRoutes); // separate admin login, not linked
 app.use("/api/pizza", pizzaRoutes);          // pizza varieties + builder options
 app.use("/api/inventory", inventoryRoutes);  // admin inventory dashboard + manual stock updates
 app.use("/api/orders", orderRoutes);         // place orders, order history, admin order management
-app.use("/api/payment", paymentRoutes);      // Razorpay test-mode integration
+app.use("/api/payment", paymentRoutes);      // SSLCommerz sandbox integration    
 
 // --- 404 + error handling ---
 app.use((req, res) => res.status(404).json({ message: "Route not found" }));

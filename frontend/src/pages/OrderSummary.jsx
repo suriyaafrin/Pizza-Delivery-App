@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 
 const DELIVERY_FEE = 60;
 
 const OrderSummary = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [cart, setCart] = useState([]);
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState("");
@@ -19,36 +20,19 @@ const OrderSummary = () => {
       return;
     }
     setCart(JSON.parse(stored));
-  }, [navigate]);
+
+    const paymentStatus = searchParams.get("payment");
+    if (paymentStatus === "failed") setError("Payment failed. Please try again.");
+    else if (paymentStatus === "cancelled") setError("Payment was cancelled.");
+    else if (paymentStatus === "error") setError("Something went wrong confirming your payment. Please try again.");
+  }, [navigate, searchParams]);
 
   const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const total = subtotal + DELIVERY_FEE;
 
-  const placeOrder = async (paymentPayload) => {
-    setPlacing(true);
-    setError("");
-    try {
-      const { data } = await api.post("/orders", {
-        items: cart.map(({ baseId, sauceId, cheeseId, vegetableIds, quantity }) => ({
-          baseId, sauceId, cheeseId, vegetableIds, quantity,
-        })),
-        deliveryAddress: address,
-        contactPhone: phone,
-        payment: paymentPayload,
-      });
-      sessionStorage.removeItem("pizzaCart");
-      navigate(`/orders/${data._id}`);
-    } catch (err) {
-      setError(err.response?.data?.message || "Failed to place order");
-    } finally {
-      setPlacing(false);
-    }
-  };
-
-  // Razorpay TEST MODE checkout: opens the standard Razorpay widget which,
-  // in test mode, includes a "Success" simulation button instead of real
-  // card entry. On success we verify the signature server-side, then create
-  // the order (which also decrements inventory stock).
+  // Starts an SSLCommerz sandbox session, then redirects the whole browser
+  // to their hosted payment page. The actual order gets created server-side
+  // once SSLCommerz confirms payment and redirects back to our backend.
   const handleCheckout = async () => {
     if (!address.trim() || !phone.trim()) {
       setError("Please enter your delivery address and contact phone");
@@ -57,47 +41,16 @@ const OrderSummary = () => {
     setError("");
     setPlacing(true);
     try {
-      const { data: orderData } = await api.post("/payment/create-order", { amount: total });
-
-      if (!window.Razorpay) {
-        setError("Razorpay checkout script failed to load. Check your network/ad-blocker.");
-        setPlacing(false);
-        return;
-      }
-
-      const rzp = new window.Razorpay({
-        key: orderData.keyId,
-        amount: orderData.amount,
-        currency: orderData.currency,
-        name: "Pizza Hub",
-        description: "Pizza order payment (Test Mode)",
-        order_id: orderData.razorpayOrderId,
-        handler: async (response) => {
-          try {
-            const { data: verifyData } = await api.post("/payment/verify", response);
-            if (verifyData.verified) {
-              await placeOrder(response);
-            } else {
-              setError("Payment verification failed. Please try again.");
-              setPlacing(false);
-            }
-          } catch (err) {
-            setError("Payment verification error. Please try again.");
-            setPlacing(false);
-          }
-        },
-        modal: {
-          ondismiss: () => setPlacing(false),
-        },
-        theme: { color: "#d94f30" },
+      const { data } = await api.post("/payment/create-order", {
+        items: cart.map(({ baseId, sauceId, cheeseId, vegetableIds, quantity }) => ({
+          baseId, sauceId, cheeseId, vegetableIds, quantity,
+        })),
+        deliveryAddress: address,
+        contactPhone: phone,
+        amount: total,
       });
 
-      rzp.on("payment.failed", () => {
-        setError("Payment failed. Please try again.");
-        setPlacing(false);
-      });
-
-      rzp.open();
+      window.location.href = data.gatewayUrl;
     } catch (err) {
       setError(err.response?.data?.message || "Could not start checkout");
       setPlacing(false);
@@ -154,10 +107,10 @@ const OrderSummary = () => {
       {error && <div className="mb-4 text-sm bg-red-50 text-red-700 rounded-lg px-4 py-2">{error}</div>}
 
       <button onClick={handleCheckout} disabled={placing} className="btn-primary w-full text-base py-3">
-        {placing ? "Processing..." : `Pay ৳${total} with Razorpay (Test Mode)`}
+        {placing ? "Redirecting to payment..." : `Pay ৳${total} with SSLCommerz (Sandbox)`}
       </button>
       <p className="text-xs text-gray-400 text-center mt-3">
-        Test mode: click "Success" in the Razorpay popup to simulate a successful payment.
+        Sandbox mode: you'll be redirected to SSLCommerz's test payment page — choose "Success" to simulate a successful payment.
       </p>
     </div>
   );
