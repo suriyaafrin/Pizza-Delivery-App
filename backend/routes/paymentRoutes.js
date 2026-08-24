@@ -82,12 +82,12 @@ router.post("/success", async (req, res) => {
     const validation = await sslcz.validate({ val_id });
 
     if (!["VALID", "VALIDATED"].includes(validation.status)) {
-      return res.redirect(`${CLIENT_URL}/checkout?payment=failed`);
+      return res.redirect(`${CLIENT_URL}/order-summary?payment=failed`);
     }
 
     const pending = await PendingOrder.findOne({ tranId: tran_id });
     if (!pending) {
-      return res.redirect(`${CLIENT_URL}/checkout?payment=error`);
+      return res.redirect(`${CLIENT_URL}/order-summary?payment=error`);
     }
 
     const order = await createOrderFromCart({
@@ -103,18 +103,18 @@ router.post("/success", async (req, res) => {
     return res.redirect(`${CLIENT_URL}/orders/${order._id}`);
   } catch (err) {
     console.error("SSLCommerz success handler error:", err);
-    return res.redirect(`${CLIENT_URL}/checkout?payment=error`);
+    return res.redirect(`${CLIENT_URL}/order-summary?payment=error`);
   }
 });
 
 router.post("/fail", async (req, res) => {
   await PendingOrder.deleteOne({ tranId: req.body.tran_id }).catch(() => {});
-  res.redirect(`${CLIENT_URL}/checkout?payment=failed`);
+  res.redirect(`${CLIENT_URL}/order-summary?payment=failed`);
 });
 
 router.post("/cancel", async (req, res) => {
   await PendingOrder.deleteOne({ tranId: req.body.tran_id }).catch(() => {});
-  res.redirect(`${CLIENT_URL}/checkout?payment=cancelled`);
+  res.redirect(`${CLIENT_URL}/order-summary?payment=cancelled`);
 });
 
 // Server-to-server confirmation ping from SSLCommerz — just acknowledge it
